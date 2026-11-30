@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
+#include "openarm_hardware/joint_mapping.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/rclcpp.hpp"
 
@@ -131,8 +132,24 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
     return CallbackReturn::ERROR;
   }
 
-  // Generate joint names based on arm prefix
-  generate_joint_names();
+  const bool has_motor_mapping = std::any_of(
+      info.joints.begin(), info.joints.end(), [](const auto& joint) {
+        return joint.parameters.count("motor_id") != 0;
+      });
+  if (has_motor_mapping) {
+    auto motor_ids = DEFAULT_SEND_CAN_IDS;
+    if (hand_) {
+      motor_ids.push_back(DEFAULT_GRIPPER_SEND_CAN_ID);
+    }
+    try {
+      joint_names_ = joint_names_by_motor_id(info.joints, motor_ids);
+    } catch (const std::invalid_argument& error) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());
+      return CallbackReturn::ERROR;
+    }
+  } else {
+    generate_joint_names();
+  }
 
   // Validate joint count (7 arm joints + optional gripper)
   size_t expected_joints = ARM_DOF + (hand_ ? 1 : 0);
