@@ -15,6 +15,8 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
+from .control_config import compile_controllers
+
 V1_ARM_TYPES = {"v1.0", "v10", "v1_0",
                 "openarm_v1.0", "openarm_v10", "openarm_v1_0"}
 V2_ARM_TYPES = {"v2.0", "v20", "v2_0",
@@ -25,7 +27,7 @@ V2_ARM_TYPES = {"v2.0", "v20", "v2_0",
 HARDWARE_TYPES = {"real", "mock", "mujoco", "external"}
 
 
-def resolve_model(arm_type, robot_preset):
+def resolve_model(arm_type, robot_preset, allow_custom=False):
     if robot_preset:
         preset = robot_preset
     elif arm_type in V1_ARM_TYPES:
@@ -34,7 +36,7 @@ def resolve_model(arm_type, robot_preset):
         preset = "v2/default_bimanual"
     else:
         raise ValueError(f"Unknown arm_type: {arm_type}")
-    if preset not in {"v1/default_bimanual", "v2/default_bimanual"}:
+    if not allow_custom and preset not in {"v1/default_bimanual", "v2/default_bimanual"}:
         raise ValueError(
             f"{preset} requires a matching controller and MoveIt configuration; this entry supports standard bimanual presets"
         )
@@ -81,8 +83,20 @@ def write_hardware_config(config, cleanup):
 
 def start_robot(context, with_moveit=False):
     def arg(name): return LaunchConfiguration(name).perform(context)
-    preset, version = resolve_model(arg("arm_type"), arg("robot_preset"))
     backend = resolve_hardware(arg("hardware_type"), arg("use_fake_hardware"))
+    hardware_config = arg("hardware_config")
+    config = {}
+    if hardware_config and backend != "external":
+        config_path = Path(hardware_config).expanduser().resolve()
+        config = yaml.safe_load(config_path.read_text())
+        if not isinstance(config, dict):
+            raise ValueError("hardware_config must contain a systems mapping")
+        hardware_config = str(config_path)
+    unified = "controllers" in config
+    preset, version = resolve_model(
+        arg("arm_type"), arg("robot_preset"),
+        allow_custom=not with_moveit and (unified or backend == "external"),
+    )
     package = Path(get_package_share_directory("openarm_bringup"))
     description_package = Path(
         get_package_share_directory(arg("description_package")))
@@ -94,7 +108,6 @@ def start_robot(context, with_moveit=False):
     # openarm_description's README. mock and mujoco read
     # config/hardware/<version>/<backend>.yaml, and real still uses the
     # description's built-in OpenArm systems.
-    hardware_config = arg("hardware_config")
     if not hardware_config and backend in {"mock", "mujoco"}:
         config_file = package / "config/hardware" / version / f"{backend}.yaml"
         if not config_file.is_file():
@@ -118,6 +131,29 @@ def start_robot(context, with_moveit=False):
         mappings.update({name: arg(name) for name in (
             "left_can_interface", "right_can_interface", "can_fd")})
 
+    trajectory_file = f"config/{version}/moveit_controllers.yaml"
+    if unified:
+        description = xacro.process_file(str(entry), mappings=mappings).toxml()
+        preset_file = description_package / "presets" / f"{preset}.yaml"
+        preset_config = yaml.safe_load(preset_file.read_text())
+        ros_params, startup, moveit_params = compile_controllers(
+            config, preset_config, description)
+        directory = tempfile.TemporaryDirectory(prefix="openarm-control-")
+        cleanup.append(directory)
+        runtime = Path(directory.name)
+        controllers_file = runtime / "controllers.yaml"
+        controllers_file.write_text(yaml.safe_dump(ros_params))
+        if with_moveit:
+            if not moveit_params["moveit_simple_controller_manager"]["controller_names"]:
+                raise ValueError(
+                    "MoveIt requires at least one controller with moveit: true")
+            trajectory_file = runtime / "moveit_controllers.yaml"
+            trajectory_file.write_text(yaml.safe_dump(moveit_params))
+            # Give the MoveIt builder the already expanded model.
+            entry = runtime / "robot.urdf"
+            entry.write_text(description)
+            mappings = {}
+
     moveit = None
     if with_moveit:
         from moveit_configs_utils import MoveItConfigsBuilder
@@ -132,12 +168,15 @@ def start_robot(context, with_moveit=False):
             )
             .robot_description_kinematics(file_path=f"config/{version}/kinematics.yaml")
             .joint_limits(file_path=f"config/{version}/joint_limits.yaml")
-            .trajectory_execution(file_path=f"config/{version}/moveit_controllers.yaml")
+            .trajectory_execution(file_path=trajectory_file)
             .planning_pipelines(pipelines=["ompl"], default_planning_pipeline="ompl")
             .to_moveit_configs()
         )
-        description = moveit.robot_description["robot_description"]
-    else:
+        if unified:
+            moveit.robot_description["robot_description"] = description
+        else:
+            description = moveit.robot_description["robot_description"]
+    elif not unified:
         description = xacro.process_file(str(entry), mappings=mappings).toxml()
     # Use this exact expansion in every consumer, including MoveIt and RViz.
     model = {"robot_description": description}
@@ -146,13 +185,15 @@ def start_robot(context, with_moveit=False):
     manager_name = (
         f"/{namespace}/controller_manager" if namespace else "/controller_manager"
     )
-    controllers_file = Path(arg("controllers_file"))
-    if not controllers_file.is_absolute():
-        controllers_file = (
-            Path(get_package_share_directory(arg("runtime_config_package")))
-            / "config/controllers"
-            / controllers_file
-        )
+    if not unified:
+        controllers_file = Path(arg("controllers_file"))
+        if not controllers_file.is_absolute():
+            controllers_file = (
+                Path(get_package_share_directory(
+                    arg("runtime_config_package")))
+                / "config/controllers"
+                / controllers_file
+            )
     actions = [
         Node(
             package="robot_state_publisher",
@@ -180,25 +221,32 @@ def start_robot(context, with_moveit=False):
                 output="screen",
             )
         )
-        controller = arg("robot_controller")
-        actions.append(
-            Node(
+        if not unified:
+            controller = arg("robot_controller")
+            startup = {"active": [
+                "joint_state_broadcaster",
+                f"left_{controller}",
+                f"right_{controller}",
+                "left_gripper_controller",
+                "right_gripper_controller",
+            ], "inactive": []}
+        for state, controllers in startup.items():
+            if not controllers:
+                continue
+            flags = ["--inactive"] if state == "inactive" else []
+            actions.append(Node(
                 package="controller_manager",
                 executable="spawner",
                 namespace=namespace,
                 arguments=[
-                    "joint_state_broadcaster",
-                    f"left_{controller}",
-                    f"right_{controller}",
-                    "left_gripper_controller",
-                    "right_gripper_controller",
+                    *controllers,
+                    *flags,
                     "-c",
                     manager_name,
                     "--controller-manager-timeout",
                     "60",
                 ],
-            )
-        )
+            ))
     if moveit:
         moveit_package = Path(
             get_package_share_directory("openarm_bimanual_moveit_config")
@@ -263,7 +311,7 @@ def generate_launch_description(with_moveit=False):
         DeclareLaunchArgument(
             "hardware_config",
             default_value="",
-            description="openarm_description hardware configuration replacing the preset systems",
+            description="Hardware systems with optional controller definitions and startup states",
         ),
         DeclareLaunchArgument(
             "mujoco_model",
