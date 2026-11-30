@@ -16,7 +16,10 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -53,6 +56,52 @@ inline std::vector<std::string> joint_names_by_motor_id(
     name = joint.name;
   }
   return names;
+}
+
+struct JointGainOverride {
+  std::optional<double> kp;
+  std::optional<double> kd;
+};
+
+inline std::optional<double> read_joint_gain(
+    const hardware_interface::ComponentInfo& joint, const char* key) {
+  const auto parameter = joint.parameters.find(key);
+  if (parameter == joint.parameters.end()) {
+    return std::nullopt;
+  }
+
+  const auto& value = parameter->second;
+  double gain = 0.0;
+  const auto parsed =
+      std::from_chars(value.data(), value.data() + value.size(), gain);
+  if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+      !std::isfinite(gain) || gain < 0.0) {
+    throw std::invalid_argument(
+        std::string("Expected a finite, non-negative ") + key + " for joint " +
+        joint.name);
+  }
+  return gain;
+}
+
+inline std::vector<JointGainOverride> joint_gain_overrides_by_motor(
+    const std::vector<hardware_interface::ComponentInfo>& joints,
+    const std::vector<std::string>& joint_names) {
+  std::vector<JointGainOverride> overrides(joint_names.size());
+  for (const auto& joint : joints) {
+    const JointGainOverride gains{read_joint_gain(joint, "kp"),
+                                  read_joint_gain(joint, "kd")};
+    if (!gains.kp && !gains.kd) {
+      continue;
+    }
+    const auto motor =
+        std::find(joint_names.begin(), joint_names.end(), joint.name);
+    if (motor == joint_names.end()) {
+      throw std::invalid_argument(
+          "Gain override has no motor mapping for joint " + joint.name);
+    }
+    overrides[std::distance(joint_names.begin(), motor)] = gains;
+  }
+  return overrides;
 }
 
 }  // namespace openarm_hardware

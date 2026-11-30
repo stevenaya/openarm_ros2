@@ -160,6 +160,22 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
     return CallbackReturn::ERROR;
   }
 
+  try {
+    const auto overrides =
+        joint_gain_overrides_by_motor(info.joints, joint_names_);
+    for (size_t i = 0; i < ARM_DOF; ++i) {
+      kp_[i] = overrides[i].kp.value_or(kp_[i]);
+      kd_[i] = overrides[i].kd.value_or(kd_[i]);
+    }
+    if (hand_) {
+      gripper_kp_ = overrides[ARM_DOF].kp.value_or(gripper_kp_);
+      gripper_kd_ = overrides[ARM_DOF].kd.value_or(gripper_kd_);
+    }
+  } catch (const std::invalid_argument& error) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());
+    return CallbackReturn::ERROR;
+  }
+
   // Initialize OpenArm with configurable CAN-FD setting
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
               "Initializing OpenArm on %s with CAN-FD %s...",
