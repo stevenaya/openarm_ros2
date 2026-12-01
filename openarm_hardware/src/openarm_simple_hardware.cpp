@@ -76,16 +76,6 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
   it = info.hardware_parameters.find("ee_type");
   ee_type_ =
       (it != info.hardware_parameters.end()) ? it->second : "parallel_link";
-  if (hand_) {
-    it = info.hardware_parameters.find("kp_hand");
-    if (it != info.hardware_parameters.end()) {
-      gripper_kp_ = std::stod(it->second);
-    }
-    it = info.hardware_parameters.find("kd_hand");
-    if (it != info.hardware_parameters.end()) {
-      gripper_kd_ = std::stod(it->second);
-    }
-  }
 
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
               "Configuration: CAN=%s, arm_prefix=%s, hand=%s, can_fd=%s",
@@ -143,6 +133,7 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   auto gripper_motor_type = DEFAULT_GRIPPER_MOTOR_TYPE;
   auto gripper_send_id = DEFAULT_GRIPPER_SEND_CAN_ID;
   auto gripper_recv_id = DEFAULT_GRIPPER_RECV_CAN_ID;
+  std::vector<size_t> motor_indices;
   if (has_motor_mapping) {
     auto motor_types = DEFAULT_MOTOR_TYPES;
     auto send_ids = DEFAULT_SEND_CAN_IDS;
@@ -154,18 +145,15 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
       const auto bindings =
           joint_bindings_by_motor_id(info.joints, send_ids, ARM_DOF, hand_);
       joint_names_ = bindings.joint_names;
-      const auto arm_kp = kp_;
-      const auto arm_kd = kd_;
+      motor_indices = bindings.motor_indices;
       for (size_t i = 0; i < ARM_DOF; ++i) {
-        const auto motor = bindings.motor_indices[i];
+        const auto motor = motor_indices[i];
         arm_motor_types[i] = motor_types[motor];
         arm_send_ids[i] = send_ids[motor];
         arm_recv_ids[i] = recv_ids[motor];
-        kp_[i] = motor < ARM_DOF ? arm_kp[motor] : GRIPPER_KP;
-        kd_[i] = motor < ARM_DOF ? arm_kd[motor] : GRIPPER_KD;
       }
       if (hand_) {
-        const auto motor = bindings.motor_indices.back();
+        const auto motor = motor_indices.back();
         gripper_motor_type = motor_types[motor];
         gripper_send_id = send_ids[motor];
         gripper_recv_id = recv_ids[motor];
@@ -188,15 +176,34 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   }
 
   try {
-    const auto overrides =
-        joint_gain_overrides_by_motor(info.joints, joint_names_);
+    std::vector<MotorGains> motor_gains;
+    motor_gains.reserve(ARM_DOF + 1);
     for (size_t i = 0; i < ARM_DOF; ++i) {
-      kp_[i] = overrides[i].kp.value_or(kp_[i]);
-      kd_[i] = overrides[i].kd.value_or(kd_[i]);
+      motor_gains.push_back({kp_[i], kd_[i]});
+    }
+    MotorGains slot8_gains{GRIPPER_KP, GRIPPER_KD};
+    if (hand_ || std::find(motor_indices.begin(), motor_indices.end(),
+                           ARM_DOF) != motor_indices.end()) {
+      auto it = info.hardware_parameters.find("kp_hand");
+      if (it != info.hardware_parameters.end()) {
+        slot8_gains.kp = std::stod(it->second);
+      }
+      it = info.hardware_parameters.find("kd_hand");
+      if (it != info.hardware_parameters.end()) {
+        slot8_gains.kd = std::stod(it->second);
+      }
+    }
+    motor_gains.push_back(slot8_gains);
+
+    const auto gains = joint_gains_by_motor(info.joints, joint_names_,
+                                            motor_indices, motor_gains);
+    for (size_t i = 0; i < ARM_DOF; ++i) {
+      kp_[i] = gains[i].kp;
+      kd_[i] = gains[i].kd;
     }
     if (hand_) {
-      gripper_kp_ = overrides[ARM_DOF].kp.value_or(gripper_kp_);
-      gripper_kd_ = overrides[ARM_DOF].kd.value_or(gripper_kd_);
+      gripper_kp_ = gains[ARM_DOF].kp;
+      gripper_kd_ = gains[ARM_DOF].kd;
     }
   } catch (const std::invalid_argument& error) {
     RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());

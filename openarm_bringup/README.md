@@ -96,3 +96,5 @@ primary_arm_end_effector:
 ```
 
 Use `joint2` for the default V1 parallel gripper. `motor_role` identifies the gripper independently of its generated name. Each `joint_params` list has one entry per listed joint. A `null` entry omits that parameter on that joint. When the system omits the explicit motor fields, the driver uses its standard joint mapping.
+
+The legacy gain parameters `kp1`–`kp7` and `kd1`–`kd7` apply to motor IDs `1`–`7`. `kp_hand` and `kd_hand` apply to ID `8`. Joint-level `kp` and `kd` override the corresponding motor defaults individually.

@@ -94,9 +94,9 @@ inline JointMotorBindings joint_bindings_by_motor_id(
   return bindings;
 }
 
-struct JointGainOverride {
-  std::optional<double> kp;
-  std::optional<double> kd;
+struct MotorGains {
+  double kp;
+  double kd;
 };
 
 inline std::optional<double> read_joint_gain(
@@ -119,14 +119,21 @@ inline std::optional<double> read_joint_gain(
   return gain;
 }
 
-inline std::vector<JointGainOverride> joint_gain_overrides_by_motor(
+inline std::vector<MotorGains> joint_gains_by_motor(
     const std::vector<hardware_interface::ComponentInfo>& joints,
-    const std::vector<std::string>& joint_names) {
-  std::vector<JointGainOverride> overrides(joint_names.size());
+    const std::vector<std::string>& joint_names,
+    const std::vector<size_t>& motor_indices,
+    const std::vector<MotorGains>& motor_gains) {
+  std::vector<MotorGains> gains;
+  gains.reserve(joint_names.size());
+  for (size_t i = 0; i < joint_names.size(); ++i) {
+    const auto motor = motor_indices.empty() ? i : motor_indices[i];
+    gains.push_back(motor_gains[motor]);
+  }
   for (const auto& joint : joints) {
-    const JointGainOverride gains{read_joint_gain(joint, "kp"),
-                                  read_joint_gain(joint, "kd")};
-    if (!gains.kp && !gains.kd) {
+    const auto kp = read_joint_gain(joint, "kp");
+    const auto kd = read_joint_gain(joint, "kd");
+    if (!kp && !kd) {
       continue;
     }
     const auto motor =
@@ -135,9 +142,11 @@ inline std::vector<JointGainOverride> joint_gain_overrides_by_motor(
       throw std::invalid_argument(
           "Gain override has no motor mapping for joint " + joint.name);
     }
-    overrides[std::distance(joint_names.begin(), motor)] = gains;
+    auto& joint_gains = gains[std::distance(joint_names.begin(), motor)];
+    joint_gains.kp = kp.value_or(joint_gains.kp);
+    joint_gains.kd = kd.value_or(joint_gains.kd);
   }
-  return overrides;
+  return gains;
 }
 
 }  // namespace openarm_hardware
