@@ -29,7 +29,7 @@ ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_ha
 | Backend | Behavior |
 | --- | --- |
 | `mock` | Uses `mock_components/GenericSystem` with the standard V1 or V2 configuration. |
-| `real` | Uses OpenArm CAN hardware. The default path uses the systems from `openarm_description`. |
+| `real` | Loads the matching V1 or V2 `real.yaml`, with explicit motor bindings and the component gain profiles. |
 | `mujoco` | Runs the V2 bimanual simulation inside `mujoco_ros2_control` and uses simulation time. |
 | `external` | Publishes the model and starts optional RViz. Supply joint states from an external process. The MoveIt demo also starts `move_group`. |
 
@@ -50,9 +50,9 @@ Omit `mujoco_model` to use the default pedestal scene if `openarm_mujoco` and it
 | --- | --- |
 | `robot_preset` | Selects `v1/default_bimanual` or `v2/default_bimanual`. Defaults to the standard bimanual preset for `arm_type`. Bringup also accepts custom presets with a hardware file containing `controllers`, or with `hardware_type:=external`. |
 | `arm_type` | Selects the default V1 or V2 preset, for example `v10` or `v20`. Defaults to V2. |
-| `hardware_type` | Installed profile name, custom YAML path, or built-in `real` / `external` mode. Takes precedence over `use_fake_hardware`. |
+| `hardware_type` | Installed profile name, custom YAML path, or `external` mode. Takes precedence over `use_fake_hardware`. |
 | `use_fake_hardware` | Selects the default backend when `hardware_type` is omitted. Defaults to `true`. |
-| `left_can_interface`, `right_can_interface`, `can_fd` | CAN settings for the default real path. Defaults are `can1`, `can0`, and `true`. |
+| `left_can_interface`, `right_can_interface`, `can_fd` | Override the built-in `real` profile per key. Its effective defaults are `can1`, `can0`, and `true`. Explicit YAML paths use their own CAN settings. |
 | `mujoco_model`, `mujoco_headless` | Scene and viewer defaults for the official MuJoCo hardware plugin when the profile omits the corresponding system parameters. |
 | `robot_controller`, `controllers_file` | Startup selection and ROS controller parameters for the legacy controller configuration. The default arm controller is `joint_trajectory_controller`. |
 | `arm_prefix` | ROS namespace for the robot's nodes and topics, for example `leader`. Defaults to the root namespace. |
