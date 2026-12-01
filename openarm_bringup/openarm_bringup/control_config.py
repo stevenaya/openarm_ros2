@@ -5,10 +5,10 @@
 import xml.etree.ElementTree as ET
 
 FORWARD_TYPES = {
-    "forward_command_controller/ForwardCommandController",
-    "position_controllers/JointGroupPositionController",
-    "velocity_controllers/JointGroupVelocityController",
-    "effort_controllers/JointGroupEffortController",
+    "forward_command_controller/ForwardCommandController": None,
+    "position_controllers/JointGroupPositionController": "position",
+    "velocity_controllers/JointGroupVelocityController": "velocity",
+    "effort_controllers/JointGroupEffortController": "effort",
 }
 TRAJECTORY_TYPE = "joint_trajectory_controller/JointTrajectoryController"
 
@@ -126,14 +126,21 @@ def compile_controllers(config, preset, description):
             parameters["joints"] = joints
         if (kind in FORWARD_TYPES or kind == TRAJECTORY_TYPE) and not joints:
             raise ValueError(f"Controller {name}: no hardware joints selected")
+        command_interfaces = list(parameters.get("command_interfaces", []))
+        if "interface_name" in parameters:
+            command_interfaces.append(parameters["interface_name"])
+        implicit_interface = FORWARD_TYPES.get(kind)
+        if implicit_interface:
+            command_interfaces.append(implicit_interface)
+        required_interfaces = {
+            "command": command_interfaces,
+            "state": parameters.get("state_interfaces", []),
+        }
         for joint in joints:
             if joint not in interfaces:
                 raise ValueError(
                     f"Controller {name}: {joint} is not in the hardware systems")
-            for direction in ("command", "state"):
-                required = parameters.get(f"{direction}_interfaces", [])
-                if direction == "command" and "interface_name" in parameters:
-                    required = [*required, parameters["interface_name"]]
+            for direction, required in required_interfaces.items():
                 for interface in required:
                     if interface not in interfaces[joint][direction]:
                         raise ValueError(

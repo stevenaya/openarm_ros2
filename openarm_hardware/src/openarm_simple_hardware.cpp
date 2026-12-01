@@ -399,7 +399,7 @@ void OpenArmHW::return_to_zero() {
 
     if (hand_) {
       openarm_->get_gripper().mit_control_all(
-          {{GRIPPER_KP, GRIPPER_KD, joint_to_motor_radians(0.0), 0.0, 0.0}});
+          {{gripper_kp_, gripper_kd_, joint_to_motor_radians(0.0), 0.0, 0.0}});
     }
 
     openarm_->recv_all();
