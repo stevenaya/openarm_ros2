@@ -24,7 +24,7 @@ ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_ha
 
 ## Hardware Backends
 
-`hardware_type` selects the backend. When it is omitted, `use_fake_hardware:=true` selects `mock` and `use_fake_hardware:=false` selects `real`.
+`hardware_type` accepts an installed profile name or a YAML path. A name such as `mock_teleop` loads `config/hardware/<version>/mock_teleop.yaml` from `openarm_bringup`. Pass `./my_robot.yaml` or an absolute path for your own file. When the selector is omitted, `use_fake_hardware:=true` selects `mock` and `use_fake_hardware:=false` selects `real`.
 
 | Backend | Behavior |
 | --- | --- |
@@ -50,27 +50,31 @@ Omit `mujoco_model` to use the default pedestal scene if `openarm_mujoco` and it
 | --- | --- |
 | `robot_preset` | Selects `v1/default_bimanual` or `v2/default_bimanual`. Defaults to the standard bimanual preset for `arm_type`. Bringup also accepts custom presets with a hardware file containing `controllers`, or with `hardware_type:=external`. |
 | `arm_type` | Selects the default V1 or V2 preset, for example `v10` or `v20`. Defaults to V2. |
-| `hardware_type` | Selects the backend and takes precedence over `use_fake_hardware`. |
+| `hardware_type` | Installed profile name, custom YAML path, or built-in `real` / `external` mode. Takes precedence over `use_fake_hardware`. |
 | `use_fake_hardware` | Selects the default backend when `hardware_type` is omitted. Defaults to `true`. |
-| `hardware_config` | Path to a YAML file with hardware systems and optional controller definitions. |
 | `left_can_interface`, `right_can_interface`, `can_fd` | CAN settings for the default real path. Defaults are `can1`, `can0`, and `true`. |
-| `mujoco_model`, `mujoco_headless` | Scene path and viewer switch for the built-in MuJoCo configuration. |
+| `mujoco_model`, `mujoco_headless` | Scene and viewer defaults for the official MuJoCo hardware plugin when the profile omits the corresponding system parameters. |
 | `robot_controller`, `controllers_file` | Startup selection and ROS controller parameters for the legacy controller configuration. The default arm controller is `joint_trajectory_controller`. |
 | `arm_prefix` | ROS namespace for the robot's nodes and topics, for example `leader`. Defaults to the root namespace. |
 | `use_rviz` | Starts RViz. Defaults to `true`. |
 
 ## Hardware and Controller Configuration
 
-An explicit `hardware_config` replaces the preset's `systems`. Put real CAN parameters and MuJoCo `mujoco_model`, `initial_keyframe` and `headless` in the relevant system's `params`. The corresponding launch arguments apply when the backend uses its built-in configuration.
+Selecting a hardware YAML replaces the robot preset's `systems`. Put CAN device settings in the system's `params`. Bringup passes the selected configuration to the description's `hardware_config` Xacro argument internally. For example:
+
+```bash
+ros2 launch openarm_bringup openarm.bimanual.launch.py hardware_type:=/path/to/my_robot.yaml
+```
+
+The optional top-level `runtime` chooses the process that hosts the controllers. It defaults to `ros2_control`, which starts the standard controller manager and loads the hardware plugin declared by each system, including third-party plugins. Set `runtime: mujoco` for a profile that needs the MuJoCo control node and simulation time. The [V2 MuJoCo profile](config/hardware/openarm_v2.0/mujoco.yaml) shows the separate runtime and plugin settings. An explicit `mujoco_model` or `headless` in the system's `params` takes precedence over the launch default.
 
 Add `controllers` to select which controllers start and their `initial_state`. A controller can select component-local joint keys and its own optional `idx` order. `controller_manager` holds manager parameters such as `update_rate`. Files that define only `systems` continue to use `controllers_file` and `robot_controller`.
 
 This installed [V2 mock example](config/hardware/openarm_v2.0/mock_teleop.yaml) starts the position forward controllers active and loads the trajectory controllers inactive. `moveit: true` adds a trajectory controller to MoveIt's action mapping. Activate it before executing through MoveIt.
 
 ```bash
-config="$(ros2 pkg prefix --share openarm_bringup)/config/hardware/openarm_v2.0/mock_teleop.yaml"
 ros2 launch openarm_bimanual_moveit_config demo.launch.py \
-  robot_preset:=v2/default_bimanual hardware_type:=mock hardware_config:="$config"
+  robot_preset:=v2/default_bimanual hardware_type:=mock_teleop
 ```
 
 ```bash

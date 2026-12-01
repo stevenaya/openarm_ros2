@@ -21,13 +21,9 @@ V1_ARM_TYPES = {"v1.0", "v10", "v1_0",
                 "openarm_v1.0", "openarm_v10", "openarm_v1_0"}
 V2_ARM_TYPES = {"v2.0", "v20", "v2_0",
                 "openarm_v2.0", "openarm_v20", "openarm_v2_0"}
-# real: built-in OpenArm hardware; mock: mock_components; mujoco: the
-# ros-controls MuJoCo plugin; external: no ros2_control, another process
-# consumes the controller command topics and publishes joint_states.
-HARDWARE_TYPES = {"real", "mock", "mujoco", "external"}
 
 
-def resolve_model(arm_type, robot_preset, allow_custom=False):
+def resolve_model(arm_type, robot_preset):
     if robot_preset:
         preset = robot_preset
     elif arm_type in V1_ARM_TYPES:
@@ -36,22 +32,30 @@ def resolve_model(arm_type, robot_preset, allow_custom=False):
         preset = "v2/default_bimanual"
     else:
         raise ValueError(f"Unknown arm_type: {arm_type}")
-    if not allow_custom and preset not in {"v1/default_bimanual", "v2/default_bimanual"}:
-        raise ValueError(
-            f"{preset} requires a matching controller and MoveIt configuration; this entry supports standard bimanual presets"
-        )
     return preset, "openarm_v1.0" if preset.startswith("v1/") else "openarm_v2.0"
 
 
 def resolve_hardware(hardware_type, use_fake_hardware):
     if hardware_type:
-        if hardware_type not in HARDWARE_TYPES:
-            raise ValueError(f"Unknown hardware_type: {hardware_type}")
         return hardware_type
     value = use_fake_hardware.lower()
     if value not in {"true", "false", "1", "0"}:
         raise ValueError("use_fake_hardware must be true or false")
     return "mock" if value in {"true", "1"} else "real"
+
+
+def load_hardware_profile(selector, directory):
+    path = Path(selector).expanduser()
+    if "/" not in selector and path.suffix not in {".yaml", ".yml"}:
+        path = directory / f"{selector}.yaml"
+    path = path.resolve()
+    if not path.is_file():
+        raise ValueError(f"Hardware profile {selector!r} not found: {path}")
+    config = yaml.safe_load(path.read_text())
+    if not isinstance(config, dict) or not isinstance(config.get("systems"), dict):
+        raise ValueError(
+            f"Hardware profile {path} must contain a systems mapping")
+    return path, config
 
 
 def resolve_mujoco_model(path):
@@ -77,57 +81,60 @@ def write_hardware_config(config, cleanup):
     directory = tempfile.TemporaryDirectory(prefix="openarm-hardware-")
     cleanup.append(directory)
     path = Path(directory.name) / "hardware.yaml"
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
     return str(path)
 
 
 def start_robot(context, with_moveit=False):
     def arg(name): return LaunchConfiguration(name).perform(context)
-    backend = resolve_hardware(arg("hardware_type"), arg("use_fake_hardware"))
-    hardware_config = arg("hardware_config")
-    config = {}
-    if hardware_config and backend != "external":
-        config_path = Path(hardware_config).expanduser().resolve()
-        config = yaml.safe_load(config_path.read_text())
-        if not isinstance(config, dict):
-            raise ValueError("hardware_config must contain a systems mapping")
-        hardware_config = str(config_path)
-    unified = "controllers" in config
-    preset, version = resolve_model(
-        arg("arm_type"), arg("robot_preset"),
-        allow_custom=not with_moveit and (unified or backend == "external"),
-    )
+    if context.launch_configurations.get("hardware_config"):
+        raise ValueError(
+            "Select the hardware YAML with hardware_type:=<path>.")
+    selector = resolve_hardware(arg("hardware_type"), arg("use_fake_hardware"))
+    preset, version = resolve_model(arg("arm_type"), arg("robot_preset"))
     package = Path(get_package_share_directory("openarm_bringup"))
     description_package = Path(
         get_package_share_directory(arg("description_package")))
     entry = description_package / "urdf/openarm.urdf.xacro"
-    sim_time = backend == "mujoco"
+    hardware_config = ""
+    config = {}
+    runtime = "ros2_control"
     cleanup = []
 
-    # A hardware configuration replaces the preset systems; see
-    # openarm_description's README. mock and mujoco read
-    # config/hardware/<version>/<backend>.yaml, and real still uses the
-    # description's built-in OpenArm systems.
-    if not hardware_config and backend in {"mock", "mujoco"}:
-        config_file = package / "config/hardware" / version / f"{backend}.yaml"
-        if not config_file.is_file():
-            raise ValueError(
-                f"hardware_type:={backend} has no configuration for {version}: {config_file}")
-        hardware_config = str(config_file)
-        if backend == "mujoco":
-            config = yaml.safe_load(config_file.read_text())
+    # The standard real selector still uses the description's built-in systems.
+    if selector not in {"real", "external"}:
+        path, config = load_hardware_profile(
+            selector, package / "config/hardware" / version)
+        hardware_config = str(path)
+        runtime = config.get("runtime", "ros2_control")
+        if runtime not in ("ros2_control", "mujoco"):
+            raise ValueError(f"Unknown runtime {runtime!r} in {path}")
+        if runtime == "mujoco":
             for system in config["systems"].values():
-                system.setdefault("params", {}).update(
-                    mujoco_model=resolve_mujoco_model(arg("mujoco_model")),
-                    headless=arg("mujoco_headless").lower() in {"true", "1"})
+                if system.get("plugin") == "mujoco_ros2_control/MujocoSystemInterface":
+                    params = system.setdefault("params", {})
+                    if "mujoco_model" not in params:
+                        params["mujoco_model"] = resolve_mujoco_model(
+                            arg("mujoco_model"))
+                    params.setdefault("headless", arg(
+                        "mujoco_headless").lower() in {"true", "1"})
             hardware_config = write_hardware_config(config, cleanup)
+
+    unified = "controllers" in config
+    if preset not in {"v1/default_bimanual", "v2/default_bimanual"} and (
+            with_moveit or not (unified or selector == "external")):
+        raise ValueError(
+            f"{preset} requires bringup with a profile defining controllers or external mode; "
+            "the MoveIt demo supports standard bimanual presets"
+        )
+    sim_time = runtime == "mujoco"
     mappings = {
         "robot_preset": preset,
-        "ros2_control": "false" if backend == "external" else "true",
-        "use_fake_hardware": "true" if backend == "mock" else "false",
+        "ros2_control": "false" if selector == "external" else "true",
+        "use_fake_hardware": "false",
         "hardware_config": hardware_config,
     }
-    if backend == "real" and not hardware_config:
+    if selector == "real":
         mappings.update({name: arg(name) for name in (
             "left_can_interface", "right_can_interface", "can_fd")})
 
@@ -140,17 +147,17 @@ def start_robot(context, with_moveit=False):
             config, preset_config, description)
         directory = tempfile.TemporaryDirectory(prefix="openarm-control-")
         cleanup.append(directory)
-        runtime = Path(directory.name)
-        controllers_file = runtime / "controllers.yaml"
+        runtime_dir = Path(directory.name)
+        controllers_file = runtime_dir / "controllers.yaml"
         controllers_file.write_text(yaml.safe_dump(ros_params))
         if with_moveit:
             if not moveit_params["moveit_simple_controller_manager"]["controller_names"]:
                 raise ValueError(
                     "MoveIt requires at least one controller with moveit: true")
-            trajectory_file = runtime / "moveit_controllers.yaml"
+            trajectory_file = runtime_dir / "moveit_controllers.yaml"
             trajectory_file.write_text(yaml.safe_dump(moveit_params))
             # Give the MoveIt builder the already expanded model.
-            entry = runtime / "robot.urdf"
+            entry = runtime_dir / "robot.urdf"
             entry.write_text(description)
             mappings = {}
 
@@ -210,11 +217,11 @@ def start_robot(context, with_moveit=False):
 
         actions.append(RegisterEventHandler(
             OnShutdown(on_shutdown=remove_temporary_files)))
-    if backend != "external":
+    if selector != "external":
         # The MuJoCo plugin steps the simulation inside its own control node.
         actions.append(
             Node(
-                package="mujoco_ros2_control" if backend == "mujoco" else "controller_manager",
+                package="mujoco_ros2_control" if runtime == "mujoco" else "controller_manager",
                 executable="ros2_control_node",
                 namespace=namespace,
                 parameters=[model, str(controllers_file), clock],
@@ -304,15 +311,9 @@ def generate_launch_description(with_moveit=False):
         DeclareLaunchArgument(
             "hardware_type",
             default_value="",
-            choices=["", *sorted(HARDWARE_TYPES)],
-            description="Overrides use_fake_hardware when supplied",
+            description="Installed hardware profile name or YAML path; real and external select built-in launch modes",
         ),
         DeclareLaunchArgument("use_fake_hardware", default_value="true"),
-        DeclareLaunchArgument(
-            "hardware_config",
-            default_value="",
-            description="Hardware systems with optional controller definitions and startup states",
-        ),
         DeclareLaunchArgument(
             "mujoco_model",
             default_value="",

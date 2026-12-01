@@ -8,6 +8,7 @@
 # mujoco_ros2_control then ignores the URDF initial values. init_pos selects
 # the same pose (joint4 at pi/2, everything else at zero) so that the URDF
 # matches the keyframe; keep the two in sync when either changes.
+runtime: mujoco
 systems:
   MujocoSystem:
     plugin: mujoco_ros2_control/MujocoSystemInterface
