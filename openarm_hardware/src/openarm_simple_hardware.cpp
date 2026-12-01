@@ -143,7 +143,7 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
         hand_ ? std::optional{DEFAULT_GRIPPER_SEND_CAN_ID} : std::nullopt;
     try {
       joint_names_ = joint_names_by_motor_id(info.joints, DEFAULT_SEND_CAN_IDS,
-                                            gripper_motor_id);
+                                             gripper_motor_id);
     } catch (const std::invalid_argument& error) {
       RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());
       return CallbackReturn::ERROR;
