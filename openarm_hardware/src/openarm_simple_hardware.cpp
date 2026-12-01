@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <optional>
 #include <thread>
 #include <vector>
 
@@ -138,12 +137,39 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
         return joint.parameters.count("motor_id") != 0 ||
                joint.parameters.count("motor_role") != 0;
       });
+  auto arm_motor_types = DEFAULT_MOTOR_TYPES;
+  auto arm_send_ids = DEFAULT_SEND_CAN_IDS;
+  auto arm_recv_ids = DEFAULT_RECV_CAN_IDS;
+  auto gripper_motor_type = DEFAULT_GRIPPER_MOTOR_TYPE;
+  auto gripper_send_id = DEFAULT_GRIPPER_SEND_CAN_ID;
+  auto gripper_recv_id = DEFAULT_GRIPPER_RECV_CAN_ID;
   if (has_motor_mapping) {
-    const auto gripper_motor_id =
-        hand_ ? std::optional{DEFAULT_GRIPPER_SEND_CAN_ID} : std::nullopt;
+    auto motor_types = DEFAULT_MOTOR_TYPES;
+    auto send_ids = DEFAULT_SEND_CAN_IDS;
+    auto recv_ids = DEFAULT_RECV_CAN_IDS;
+    motor_types.push_back(DEFAULT_GRIPPER_MOTOR_TYPE);
+    send_ids.push_back(DEFAULT_GRIPPER_SEND_CAN_ID);
+    recv_ids.push_back(DEFAULT_GRIPPER_RECV_CAN_ID);
     try {
-      joint_names_ = joint_names_by_motor_id(info.joints, DEFAULT_SEND_CAN_IDS,
-                                             gripper_motor_id);
+      const auto bindings =
+          joint_bindings_by_motor_id(info.joints, send_ids, ARM_DOF, hand_);
+      joint_names_ = bindings.joint_names;
+      const auto arm_kp = kp_;
+      const auto arm_kd = kd_;
+      for (size_t i = 0; i < ARM_DOF; ++i) {
+        const auto motor = bindings.motor_indices[i];
+        arm_motor_types[i] = motor_types[motor];
+        arm_send_ids[i] = send_ids[motor];
+        arm_recv_ids[i] = recv_ids[motor];
+        kp_[i] = motor < ARM_DOF ? arm_kp[motor] : GRIPPER_KP;
+        kd_[i] = motor < ARM_DOF ? arm_kd[motor] : GRIPPER_KD;
+      }
+      if (hand_) {
+        const auto motor = bindings.motor_indices.back();
+        gripper_motor_type = motor_types[motor];
+        gripper_send_id = send_ids[motor];
+        gripper_recv_id = recv_ids[motor];
+      }
     } catch (const std::invalid_argument& error) {
       RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());
       return CallbackReturn::ERROR;
@@ -184,16 +210,13 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   openarm_ =
       std::make_unique<openarm::can::socket::OpenArm>(can_interface_, can_fd_);
 
-  // Initialize arm motors with V10 defaults
-  openarm_->init_arm_motors(DEFAULT_MOTOR_TYPES, DEFAULT_SEND_CAN_IDS,
-                            DEFAULT_RECV_CAN_IDS);
+  openarm_->init_arm_motors(arm_motor_types, arm_send_ids, arm_recv_ids);
 
   // Initialize gripper if enabled
   if (hand_) {
     RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Initializing gripper...");
-    openarm_->init_gripper_motor(DEFAULT_GRIPPER_MOTOR_TYPE,
-                                 DEFAULT_GRIPPER_SEND_CAN_ID,
-                                 DEFAULT_GRIPPER_RECV_CAN_ID);
+    openarm_->init_gripper_motor(gripper_motor_type, gripper_send_id,
+                                 gripper_recv_id);
   }
 
   // Initialize state and command vectors based on generated joint count

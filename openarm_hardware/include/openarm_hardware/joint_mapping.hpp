@@ -29,16 +29,19 @@
 
 namespace openarm_hardware {
 
-inline std::vector<std::string> joint_names_by_motor_id(
+struct JointMotorBindings {
+  std::vector<std::string> joint_names;
+  std::vector<size_t> motor_indices;
+};
+
+inline JointMotorBindings joint_bindings_by_motor_id(
     const std::vector<hardware_interface::ComponentInfo>& joints,
-    const std::vector<uint32_t>& arm_motor_ids,
-    std::optional<uint32_t> gripper_motor_id) {
-  auto motor_ids = arm_motor_ids;
-  if (gripper_motor_id) motor_ids.push_back(*gripper_motor_id);
-  if (joints.size() != motor_ids.size())
+    const std::vector<uint32_t>& motor_ids, size_t arm_dof, bool has_gripper) {
+  if (joints.size() != arm_dof + (has_gripper ? 1 : 0))
     throw std::invalid_argument(
         "Joint count does not match the configured motors");
   std::vector<std::string> names(motor_ids.size());
+  std::optional<size_t> gripper_index;
   std::unordered_set<std::string> seen;
   for (const auto& joint : joints) {
     const auto field = joint.parameters.find("motor_id");
@@ -54,23 +57,41 @@ inline std::vector<std::string> joint_names_by_motor_id(
       throw std::invalid_argument("Invalid motor_id on joint " + joint.name);
 
     const auto role = joint.parameters.find("motor_role");
-    const bool is_gripper = role != joint.parameters.end();
-    if (is_gripper && role->second != "gripper")
-      throw std::invalid_argument("Invalid motor_role on joint " + joint.name);
-    if (is_gripper && !gripper_motor_id)
-      throw std::invalid_argument("Gripper motor is disabled for joint " +
-                                  joint.name);
-    if (gripper_motor_id && is_gripper != (id == *gripper_motor_id))
-      throw std::invalid_argument(
-          "Gripper motor_id and motor_role must match on joint " + joint.name);
-
-    auto& name = names[std::distance(motor_ids.begin(), motor)];
+    const size_t motor_index = std::distance(motor_ids.begin(), motor);
+    if (role != joint.parameters.end()) {
+      if (role->second != "gripper")
+        throw std::invalid_argument("Invalid motor_role on joint " +
+                                    joint.name);
+      if (!has_gripper)
+        throw std::invalid_argument("Gripper motor is disabled for joint " +
+                                    joint.name);
+      if (gripper_index)
+        throw std::invalid_argument(
+            "Only one joint can have motor_role=gripper");
+      gripper_index = motor_index;
+    }
+    auto& name = names[motor_index];
     if (!name.empty() || joint.name.empty() || !seen.insert(joint.name).second)
       throw std::invalid_argument("Duplicate motor_id or joint name: " +
                                   joint.name);
     name = joint.name;
   }
-  return names;
+  if (has_gripper && !gripper_index)
+    throw std::invalid_argument("Missing joint with motor_role=gripper");
+
+  // Arm entries follow the motor table, with the gripper at the final index.
+  JointMotorBindings bindings;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (!names[i].empty() && gripper_index != i) {
+      bindings.joint_names.push_back(names[i]);
+      bindings.motor_indices.push_back(i);
+    }
+  }
+  if (gripper_index) {
+    bindings.joint_names.push_back(names[*gripper_index]);
+    bindings.motor_indices.push_back(*gripper_index);
+  }
+  return bindings;
 }
 
 struct JointGainOverride {

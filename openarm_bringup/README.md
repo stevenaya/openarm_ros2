@@ -81,7 +81,7 @@ ros2 control switch_controllers --strict \
 
 ### Explicit OpenArm Motor Bindings
 
-To bind joints explicitly in an `OpenArmHW` system, list `motor_id` values in each component's `joint_params`, in the same order as `joints`. Each arm joint uses an ID from `1` through `7`. For a system with `hand: true`, give the single active gripper joint ID `8` and `motor_role: [gripper]`. For example, under `systems.<system>.components` in a V2 configuration:
+To bind joints explicitly in an `OpenArmHW` system, list `motor_id` values in each component's `joint_params`, in the same order as `joints`. Use unique IDs from the driver's motor table. For a system with `hand: true`, mark the single active gripper joint with `motor_role: [gripper]`. The driver routes that motor through the gripper controls and uses its existing CAN ID pair and motor type. This example uses the standard ID assignment under `systems.<system>.components` in a V2 configuration:
 
 ```yaml
 primary_arm:
