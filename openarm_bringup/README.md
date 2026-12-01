@@ -78,3 +78,21 @@ ros2 control switch_controllers --strict \
   --deactivate left_forward_position_controller right_forward_position_controller \
   --activate left_joint_trajectory_controller right_joint_trajectory_controller
 ```
+
+### Explicit OpenArm Motor Bindings
+
+To bind joints explicitly in an `OpenArmHW` system, list `motor_id` values in each component's `joint_params`, in the same order as `joints`. Each arm joint uses an ID from `1` through `7`. For a system with `hand: true`, give the single active gripper joint ID `8` and `motor_role: [gripper]`. For example, under `systems.<system>.components` in a V2 configuration:
+
+```yaml
+primary_arm:
+  joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+  joint_params:
+    motor_id: [1, 2, 3, 4, 5, 6, 7]
+primary_arm_end_effector:
+  joints: [joint1]
+  joint_params:
+    motor_id: [8]
+    motor_role: [gripper]
+```
+
+Use `joint2` for the default V1 parallel gripper. `motor_role` identifies the gripper independently of its generated name. Each `joint_params` list has one entry per listed joint. A `null` entry omits that parameter on that joint. When the system omits the explicit motor fields, the driver uses its standard joint mapping.

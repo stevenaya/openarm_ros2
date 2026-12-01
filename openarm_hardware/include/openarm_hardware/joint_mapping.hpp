@@ -31,7 +31,10 @@ namespace openarm_hardware {
 
 inline std::vector<std::string> joint_names_by_motor_id(
     const std::vector<hardware_interface::ComponentInfo>& joints,
-    const std::vector<uint32_t>& motor_ids) {
+    const std::vector<uint32_t>& arm_motor_ids,
+    std::optional<uint32_t> gripper_motor_id) {
+  auto motor_ids = arm_motor_ids;
+  if (gripper_motor_id) motor_ids.push_back(*gripper_motor_id);
   if (joints.size() != motor_ids.size())
     throw std::invalid_argument(
         "Joint count does not match the configured motors");
@@ -49,6 +52,18 @@ inline std::vector<std::string> joint_names_by_motor_id(
     if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
         motor == motor_ids.end())
       throw std::invalid_argument("Invalid motor_id on joint " + joint.name);
+
+    const auto role = joint.parameters.find("motor_role");
+    const bool is_gripper = role != joint.parameters.end();
+    if (is_gripper && role->second != "gripper")
+      throw std::invalid_argument("Invalid motor_role on joint " + joint.name);
+    if (is_gripper && !gripper_motor_id)
+      throw std::invalid_argument("Gripper motor is disabled for joint " +
+                                  joint.name);
+    if (gripper_motor_id && is_gripper != (id == *gripper_motor_id))
+      throw std::invalid_argument(
+          "Gripper motor_id and motor_role must match on joint " + joint.name);
+
     auto& name = names[std::distance(motor_ids.begin(), motor)];
     if (!name.empty() || joint.name.empty() || !seen.insert(joint.name).second)
       throw std::invalid_argument("Duplicate motor_id or joint name: " +

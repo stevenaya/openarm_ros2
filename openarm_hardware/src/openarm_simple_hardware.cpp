@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -134,15 +135,15 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
 
   const bool has_motor_mapping = std::any_of(
       info.joints.begin(), info.joints.end(), [](const auto& joint) {
-        return joint.parameters.count("motor_id") != 0;
+        return joint.parameters.count("motor_id") != 0 ||
+               joint.parameters.count("motor_role") != 0;
       });
   if (has_motor_mapping) {
-    auto motor_ids = DEFAULT_SEND_CAN_IDS;
-    if (hand_) {
-      motor_ids.push_back(DEFAULT_GRIPPER_SEND_CAN_ID);
-    }
+    const auto gripper_motor_id =
+        hand_ ? std::optional{DEFAULT_GRIPPER_SEND_CAN_ID} : std::nullopt;
     try {
-      joint_names_ = joint_names_by_motor_id(info.joints, motor_ids);
+      joint_names_ = joint_names_by_motor_id(info.joints, DEFAULT_SEND_CAN_IDS,
+                                            gripper_motor_id);
     } catch (const std::invalid_argument& error) {
       RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s", error.what());
       return CallbackReturn::ERROR;
